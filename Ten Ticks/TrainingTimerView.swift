@@ -322,10 +322,11 @@ struct TrainingTimerView: View {
         guard rawLeft >= 1 else { return }
 
         if step.isRest {
-            // 休息：从 min(3, 休息时长) 开始倒数 三、二、一
-            // 休息 ≥3 秒 → 三、二、一；休息 2 秒 → 二、一；休息 1 秒 → 一
-            let limit = min(3, step.duration)
-            if voicedLeft >= 1 && voicedLeft <= limit {
+            // 休息倒数：跳过刚进入休息的第 1 秒（留给「休息」这个词），
+            // 从 duration - 1 秒开始数，最多数到 3。
+            // 休息 >3 秒 → 三、二、一；=3 秒 → 二、一；=2 秒 → 一；=1 秒 → 不播秒数。
+            let limit = min(3, step.duration - 1)
+            if limit >= 1, voicedLeft >= 1, voicedLeft <= limit {
                 if lastSpokenRestSecond != voicedLeft {
                     lastSpokenRestSecond = voicedLeft
                     SpeechManager.shared.speak(countdownWord(voicedLeft))
@@ -369,7 +370,7 @@ struct TrainingTimerView: View {
                 // 动作结束 → 休息：补完「三二一休息」
                 SpeechManager.shared.speak("休息")
             } else if wasRest && !newStep.isRest {
-                // 休息结束 → 动作：补完「三二一 开始训练」
+                // 休息结束 → 动作：补完「… 开始训练」
                 SpeechManager.shared.speak("开始训练")
             }
 
