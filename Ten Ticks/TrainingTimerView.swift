@@ -25,6 +25,9 @@ struct TrainingTimerView: View {
     @State private var hasAnnouncedRestEnd = false          // 本段休息是否已播报结束提示
     @State private var hasBeepedShortRest = false           // 短休息（<3 秒）是否已蜂鸣
 
+    // 语音提前量补偿（秒）：让播报与屏幕秒数对齐
+    private let speechLeadTime: TimeInterval = 0.25
+
     let timer = Timer.publish(every: 0.05, on: .main, in: .common).autoconnect()
 
     init(plan: TrainingPlan, adjustment: PlanAdjustment) {
@@ -315,30 +318,30 @@ struct TrainingTimerView: View {
 
     private func announceIfNeeded(remaining: TimeInterval) {
         guard let step = currentStep else { return }
-        let secondsLeft = Int(ceil(max(0, remaining)))
-        guard secondsLeft >= 1 else { return }
+        let rawLeft = Int(ceil(max(0, remaining)))
+        let voicedLeft = Int(ceil(max(0, remaining + speechLeadTime)))
+        guard rawLeft >= 1 else { return }
 
         if step.isRest {
-            // 休息
             if step.duration < 3 {
                 // 休息不足 3 秒：不语音，最后一秒蜂鸣 + 震动一次
-                if secondsLeft <= 1, !hasBeepedShortRest {
+                if rawLeft <= 1, !hasBeepedShortRest {
                     hasBeepedShortRest = true
                     playBeepAndVibrate()
                 }
             } else {
                 // 剩余 3 秒：播报一次「休息即将结束，开始训练」
-                if secondsLeft <= 3, !hasAnnouncedRestEnd {
+                if voicedLeft <= 3, !hasAnnouncedRestEnd {
                     hasAnnouncedRestEnd = true
-                    SpeechManager.shared.speak("休息即将结束，开始训练", interrupt: false)
+                    SpeechManager.shared.speak("休息即将结束，开始训练")
                 }
             }
         } else {
             // 动作最后 3 秒：语音倒数 三、二、一
-            if secondsLeft >= 1 && secondsLeft <= 3 {
-                if lastSpokenActionSecond != secondsLeft {
-                    lastSpokenActionSecond = secondsLeft
-                    SpeechManager.shared.speak(countdownWord(secondsLeft), interrupt: true)
+            if voicedLeft >= 1 && voicedLeft <= 3 {
+                if lastSpokenActionSecond != voicedLeft {
+                    lastSpokenActionSecond = voicedLeft
+                    SpeechManager.shared.speak(countdownWord(voicedLeft))
                 }
             }
         }
@@ -375,7 +378,7 @@ struct TrainingTimerView: View {
 
             // 动作结束、进入休息：播报「休息」（补完 三二一休息）
             if !wasRest && newStep.isRest {
-                SpeechManager.shared.speak("休息", interrupt: true)
+                SpeechManager.shared.speak("休息")
             }
 
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -531,6 +534,7 @@ final class SpeechManager {
 
     private init() {
         configureAudioSession()
+        warmUp()
     }
 
     private func configureAudioSession() {
@@ -543,21 +547,38 @@ final class SpeechManager {
         }
     }
 
+    /// 启动时预热合成器，消除第一次播报的延迟
+    private func warmUp() {
+        let utterance = AVSpeechUtterance(string: " ")
+        utterance.volume = 0
+        utterance.rate = AVSpeechUtteranceMaximumSpeechRate
+        synthesizer.speak(utterance)
+    }
+
+    /// 优先选「优质 / 增强」中文语音，找不到再退回默认
     private var chineseVoice: AVSpeechSynthesisVoice? {
-        if let zhCN = AVSpeechSynthesisVoice(language: "zh-CN") {
-            return zhCN
+        let voices = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.hasPrefix("zh-CN") }
+        if #available(iOS 16.0, *) {
+            if let premium = voices.first(where: { $0.quality == .premium }) {
+                return premium
+            }
         }
-        return AVSpeechSynthesisVoice.speechVoices().first { $0.language.hasPrefix("zh") }
+        if let enhanced = voices.first(where: { $0.quality == .enhanced }) {
+            return enhanced
+        }
+        return AVSpeechSynthesisVoice(language: "zh-CN")
     }
 
     /// interrupt = true：打断当前播报，立刻说这句
-    /// interrupt = false：排队，等上一条说完再接着播
-    func speak(_ text: String, interrupt: Bool = true) {
+    /// interrupt = false：排队，等上一条说完再接着播（默认，避免把字切碎）
+    func speak(_ text: String, interrupt: Bool = false) {
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = chineseVoice
-        utterance.rate = AVSpeechUtteranceDefaultSpeechRate
+        utterance.rate = 0.52
         utterance.pitchMultiplier = 1.0
         utterance.volume = 1.0
+        utterance.preUtteranceDelay = 0
+        utterance.postUtteranceDelay = 0
         if interrupt {
             synthesizer.stopSpeaking(at: .immediate)
         }
