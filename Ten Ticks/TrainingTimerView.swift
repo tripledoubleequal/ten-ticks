@@ -21,9 +21,8 @@ struct TrainingTimerView: View {
     @State private var showShareSheet = false
 
     // 播报状态
-    @State private var lastSpokenActionSecond: Int? = nil   // 动作倒数：3/2/1 已播报到第几秒
-    @State private var hasAnnouncedRestEnd = false          // 本段休息是否已播报结束提示
-    @State private var hasBeepedShortRest = false           // 短休息（<3 秒）是否已蜂鸣
+    @State private var lastSpokenActionSecond: Int? = nil   // 动作倒数：三/二/一 已播报到第几秒
+    @State private var lastSpokenRestSecond: Int? = nil     // 休息倒数：三/二/一 已播报到第几秒
 
     // 语音提前量补偿（秒）：让播报与屏幕秒数对齐
     private let speechLeadTime: TimeInterval = 0.25
@@ -314,7 +313,7 @@ struct TrainingTimerView: View {
         }
     }
 
-    // MARK: - 语音 / 蜂鸣播报
+    // MARK: - 语音播报
 
     private func announceIfNeeded(remaining: TimeInterval) {
         guard let step = currentStep else { return }
@@ -323,21 +322,17 @@ struct TrainingTimerView: View {
         guard rawLeft >= 1 else { return }
 
         if step.isRest {
-            if step.duration < 3 {
-                // 休息不足 3 秒：不语音，最后一秒蜂鸣 + 震动一次
-                if rawLeft <= 1, !hasBeepedShortRest {
-                    hasBeepedShortRest = true
-                    playBeepAndVibrate()
-                }
-            } else {
-                // 剩余 3 秒：播报一次「休息即将结束，开始训练」
-                if voicedLeft <= 3, !hasAnnouncedRestEnd {
-                    hasAnnouncedRestEnd = true
-                    SpeechManager.shared.speak("休息即将结束，开始训练")
+            // 休息：从 min(3, 休息时长) 开始倒数 三、二、一
+            // 休息 ≥3 秒 → 三、二、一；休息 2 秒 → 二、一；休息 1 秒 → 一
+            let limit = min(3, step.duration)
+            if voicedLeft >= 1 && voicedLeft <= limit {
+                if lastSpokenRestSecond != voicedLeft {
+                    lastSpokenRestSecond = voicedLeft
+                    SpeechManager.shared.speak(countdownWord(voicedLeft))
                 }
             }
         } else {
-            // 动作最后 3 秒：语音倒数 三、二、一
+            // 动作最后 3 秒：语音倒数 三、二、一（结束后播「休息」）
             if voicedLeft >= 1 && voicedLeft <= 3 {
                 if lastSpokenActionSecond != voicedLeft {
                     lastSpokenActionSecond = voicedLeft
@@ -356,11 +351,6 @@ struct TrainingTimerView: View {
         }
     }
 
-    private func playBeepAndVibrate() {
-        AudioServicesPlaySystemSound(1005)
-        UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
-    }
-
     private func advanceStepOrFinish() {
         let finishedStep = currentStep
         let wasRest = finishedStep?.isRest ?? false
@@ -373,12 +363,14 @@ struct TrainingTimerView: View {
             stepEndDate = Date().addingTimeInterval(newDuration)
 
             lastSpokenActionSecond = nil
-            hasAnnouncedRestEnd = false
-            hasBeepedShortRest = false
+            lastSpokenRestSecond = nil
 
-            // 动作结束、进入休息：播报「休息」（补完 三二一休息）
             if !wasRest && newStep.isRest {
+                // 动作结束 → 休息：补完「三二一休息」
                 SpeechManager.shared.speak("休息")
+            } else if wasRest && !newStep.isRest {
+                // 休息结束 → 动作：补完「三二一 开始训练」
+                SpeechManager.shared.speak("开始训练")
             }
 
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
